@@ -147,6 +147,37 @@ class AppProvider extends ChangeNotifier {
     }
   }
 
+  Future<void> updateUsername(String value) async {
+    final name = value.trim();
+    if (name.isEmpty) throw StateError('Имя не может быть пустым.');
+    if (name.length > 24) throw StateError('Имя должно быть не длиннее 24 символов.');
+    if (_user == null) throw StateError('Профиль не загружен.');
+
+    final previous = _user!;
+    _user = previous.copyWith(username: name);
+    notifyListeners();
+    try {
+      final client = SupabaseService.client;
+      if (SupabaseService.isReady &&
+          client?.auth.currentUser?.id == previous.id) {
+        await client!.from('profiles').update({'username': name}).eq('id', previous.id);
+        try {
+          await client.auth.updateUser(UserAttributes(data: {
+            'display_name': name,
+            'username': name,
+          }));
+        } catch (error) {
+          debugPrint('Auth metadata update skipped: $error');
+        }
+      }
+      await _saveLocalProgress();
+    } catch (error) {
+      _user = previous;
+      notifyListeners();
+      rethrow;
+    }
+  }
+
   Future<void> logout() async {
     if (SupabaseService.isReady) {
       await SupabaseService.client!.auth.signOut();
