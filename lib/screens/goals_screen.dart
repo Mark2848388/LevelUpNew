@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:fl_chart/fl_chart.dart';
 import 'package:provider/provider.dart';
 
 import '../life/life_store.dart';
@@ -138,21 +139,38 @@ class GoalsScreen extends StatelessWidget {
                   Text('${(goal.progress * 100).round()}%', style: const TextStyle(color: AppColors.primaryLight, fontWeight: FontWeight.w800)),
                 ],
               ),
-              const SizedBox(height: 12),
-              ClipRRect(
-                borderRadius: BorderRadius.circular(8),
-                child: LinearProgressIndicator(
-                  value: goal.progress,
-                  minHeight: 8,
-                  backgroundColor: AppColors.surfaceLight,
-                  valueColor: const AlwaysStoppedAnimation(AppColors.primaryLight),
+              const SizedBox(height: 10),
+              Row(children: [
+                SizedBox(
+                  width: 104,
+                  height: 104,
+                  child: Stack(alignment: Alignment.center, children: [
+                    PieChart(PieChartData(
+                      startDegreeOffset: -90,
+                      centerSpaceRadius: 34,
+                      sectionsSpace: 2,
+                      sections: [
+                        if (goal.progress > 0) PieChartSectionData(
+                          value: goal.progress, color: AppColors.primaryLight, radius: 11, showTitle: false),
+                        if (goal.progress < 1) PieChartSectionData(
+                          value: 1 - goal.progress, color: AppColors.surfaceLight, radius: 11, showTitle: false),
+                      ],
+                    )),
+                    Text('${(goal.progress * 100).round()}%',
+                      style: const TextStyle(fontWeight: FontWeight.w900, fontSize: 17)),
+                  ]),
                 ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                '${goal.current.toStringAsFixed(1)} / ${goal.target.toStringAsFixed(1)} ${goal.unit}',
-                style: const TextStyle(color: AppColors.textSecondary, fontSize: 12),
-              ),
+                const SizedBox(width: 14),
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                  Text('Текущий прогресс', style: const TextStyle(color: AppColors.textMuted, fontSize: 11)),
+                  const SizedBox(height: 5),
+                  Text('${goal.current.toStringAsFixed(1)} / ${goal.target.toStringAsFixed(1)} ${goal.unit}',
+                    style: const TextStyle(fontSize: 14, fontWeight: FontWeight.w700)),
+                  const SizedBox(height: 4),
+                  Text(goal.progress >= 1 ? 'Цель достигнута!' : 'Осталось ${(goal.target - goal.current).toStringAsFixed(1)} ${goal.unit}',
+                    style: const TextStyle(color: AppColors.textSecondary, fontSize: 11)),
+                ])),
+              ]),
               Slider(
                 value: goal.current.clamp(0, goal.target).toDouble(),
                 min: 0,
