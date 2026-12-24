@@ -204,8 +204,7 @@ class AppProvider extends ChangeNotifier {
       final dates = ((row['completed_dates'] as List<dynamic>?) ?? const [])
           .map((item) => DateTime.tryParse(item.toString()) ?? DateTime.now())
           .toList();
-      final completedToday = row['is_completed_today'] == true ||
-          dates.any((date) =>
+      final completedToday = dates.any((date) =>
               date.year == today.year && date.month == today.month && date.day == today.day);
       return HabitModel(
         id: row['id'] as String,

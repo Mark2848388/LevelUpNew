@@ -114,16 +114,6 @@ class SettingsScreen extends StatelessWidget {
     );
   }
 
-  Widget _infoCard(IconData icon, String text) => Container(
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.border)),
-    child: Row(children: [
-      Icon(icon, color: AppColors.textMuted),
-      const SizedBox(width: 10),
-      Expanded(child: Text(text, style: const TextStyle(color: AppColors.textMuted, fontSize: 12))),
-    ]),
-  );
-
   Widget _stat(String label, String value, IconData icon) => Container(
     padding: const EdgeInsets.symmetric(vertical: 13, horizontal: 8),
     decoration: BoxDecoration(color: AppColors.surface, borderRadius: BorderRadius.circular(14), border: Border.all(color: AppColors.border)),
