@@ -1,0 +1,529 @@
+name: Import and build LevelUpNew
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: levelupnew-import
+  cancel-in-progress: false
+
+jobs:
+  import-and-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout destination repository
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Checkout supplied source branch
+        uses: actions/checkout@v4
+        with:
+          repository: Mark2848388/levelup
+          ref: v2-life-platform
+          path: _source
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.35.7'
+          channel: stable
+          cache: true
+
+      - name: Import and repair source
+        if: ${{ !hashFiles('.levelup-imported') }}
+        shell: bash
+        run: |
+          rsync -a --delete --exclude='.git' --exclude='_source' --exclude='.github' _source/ ./
+          rm -rf _source
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+
+          def read(path):
+              return Path(path).read_text(encoding="utf-8")
+
+          def write(path, value):
+              Path(path).write_text(value, encoding="utf-8")
+
+          def replace(path, old, new):
+              value = read(path)
+              if old not in value:
+                  raise SystemExit(f"Expected source section not found in {path}")
+              write(path, value.replace(old, new, 1))
+
+          # Remove the financial ledger from the life store and models.
+          path = "lib/life/life_store.dart"
+          value = read(path)
+          for old in [
+              "  static const _moneyKey = 'levelup.life.money.v1';\\n",
+              "  List<MoneyEntry> _money = [];\\n",
+              "  List<MoneyEntry> get moneyEntries => List.unmodifiable(_money);\\n",
+              "    _money = _decodeList(_prefs!.getString(_moneyKey), MoneyEntry.fromJson);\\n",
+          ]:
+              value = value.replace(old, "")
+          money_save_start = value.find("  Future<void> _saveMoney() async {")
+          money_save_end = value.find("  List<LifeTask> tasksFor", money_save_start)
+          if money_save_start >= 0 and money_save_end >= 0:
+              value = value[:money_save_start] + value[money_save_end:]
+          money_start = value.find("  Future<void> addMoneyEntry(")
+          if money_start >= 0:
+              value = value[:money_start] + "}" + chr(10)
+          value = value.replace("""    _tasks.add(task);
+              if (reminderAt != null) {
+                await NotificationService.schedule(
+                  id: task.id.hashCode & 0x7fffffff,
+                  title: 'LevelUp · Напоминание',
+                  body: task.title,
+                  at: reminderAt,
+                );
+              }
+              await _saveTasks();""", """    _tasks.add(task);
+              await _saveTasks();
+              if (reminderAt != null) {
+                try {
+                  await NotificationService.schedule(
+                    id: task.id.hashCode & 0x7fffffff,
+                    title: 'LevelUp · Напоминание',
+                    body: task.title,
+                    at: reminderAt,
+                  );
+                } catch (_) {
+                  // A reminder failure must never prevent the task from being saved.
+                }
+              }""")
+          value = value.replace("""    _tasks[index] = updated;
+              if (updated.isDone) {
+                await NotificationService.cancel(id.hashCode & 0x7fffffff);
+              } else if (updated.reminderAt != null) {
+                await NotificationService.schedule(
+                  id: id.hashCode & 0x7fffffff,
+                  title: 'LevelUp · Напоминание',
+                  body: updated.title,
+                  at: updated.reminderAt!,
+                );
+              }
+              await _saveTasks();""", """    _tasks[index] = updated;
+              await _saveTasks();
+              try {
+                if (updated.isDone) {
+                  await NotificationService.cancel(id.hashCode & 0x7fffffff);
+                } else if (updated.reminderAt != null) {
+                  await NotificationService.schedule(
+                    id: id.hashCode & 0x7fffffff,
+                    title: 'LevelUp · Напоминание',
+                    body: updated.title,
+                    at: updated.reminderAt!,
+                  );
+                }
+              } catch (_) {
+                // Keep task state even when the platform notification plugin is unavailable.
+              }""")
+          value = value.replace("""    _tasks.removeWhere((e) => e.id == id);
+              await NotificationService.cancel(id.hashCode & 0x7fffffff);
+              await _saveTasks();""", """    _tasks.removeWhere((e) => e.id == id);
+              await _saveTasks();
+              try {
+                await NotificationService.cancel(id.hashCode & 0x7fffffff);
+              } catch (_) {
+                // Deletion is already persisted; notification cleanup is best effort.
+              }""")
+          write(path, value)
+
+          path = "lib/life/life_models.dart"
+          value = read(path)
+          money_start = value.find("class MoneyEntry {")
+          if money_start >= 0:
+              value = value[:money_start]
+          write(path, value)
+
+          replace("lib/screens/goals_screen.dart",
+                  "final unit = TextEditingController(text: '€');",
+                  "final unit = TextEditingController();")
+
+          Path("lib/screens/finance_screen.dart").unlink(missing_ok=True)
+
+          # Notification plugins are unavailable in Flutter Web; tasks must still work there.
+          write("lib/services/notification_service.dart", """import 'package:flutter/foundation.dart';
+          import 'package:flutter_local_notifications/flutter_local_notifications.dart';
+          import 'package:flutter_timezone/flutter_timezone.dart';
+          import 'package:timezone/data/latest_all.dart' as tz_data;
+          import 'package:timezone/timezone.dart' as tz;
+
+          class NotificationService {
+            NotificationService._();
+
+            static final FlutterLocalNotificationsPlugin _plugin = FlutterLocalNotificationsPlugin();
+            static bool _initialized = false;
+
+            static Future<void> _ensureInitialized() async {
+              if (_initialized || kIsWeb) return;
+              tz_data.initializeTimeZones();
+              try {
+                final zoneName = await FlutterTimezone.getLocalTimezone();
+                tz.setLocalLocation(tz.getLocation(zoneName));
+              } catch (_) {
+                tz.setLocalLocation(tz.UTC);
+              }
+              const settings = InitializationSettings(
+                android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+                iOS: DarwinInitializationSettings(),
+              );
+              await _plugin.initialize(settings);
+              await _plugin
+                  .resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()
+                  ?.requestNotificationsPermission();
+              await _plugin
+                  .resolvePlatformSpecificImplementation<IOSFlutterLocalNotificationsPlugin>()
+                  ?.requestPermissions(alert: true, badge: true, sound: true);
+              _initialized = true;
+            }
+
+            static Future<void> schedule({
+              required int id,
+              required String title,
+              required String body,
+              required DateTime at,
+            }) async {
+              if (kIsWeb || !at.isAfter(DateTime.now())) return;
+              try {
+                await _ensureInitialized();
+                await _plugin.zonedSchedule(
+                  id,
+                  title,
+                  body,
+                  tz.TZDateTime.from(at, tz.local),
+                  const NotificationDetails(
+                    android: AndroidNotificationDetails(
+                      'levelup_reminders',
+                      'Напоминания LevelUp',
+                      channelDescription: 'Напоминания о задачах',
+                      importance: Importance.high,
+                      priority: Priority.high,
+                    ),
+                    iOS: DarwinNotificationDetails(),
+                  ),
+                  androidScheduleMode: AndroidScheduleMode.inexactAllowWhileIdle,
+                  uiLocalNotificationDateInterpretation: UILocalNotificationDateInterpretation.absoluteTime,
+                );
+              } catch (_) {
+                // A notification failure must not break task creation or updates.
+              }
+            }
+
+            static Future<void> cancel(int id) async {
+              if (kIsWeb || !_initialized) return;
+              try {
+                await _plugin.cancel(id);
+              } catch (_) {
+                // Notification cleanup is best effort.
+              }
+            }
+          }
+          """)
+
+          # Do not show the shell until both app state and local life data are ready.
+          replace("lib/main.dart",
+                  "if (provider.isLoading) {",
+                  "if (provider.isLoading || !context.watch<LifeStore>().isReady) {")
+
+          # Supabase login only loads profile + habits, not legacy workout tables.
+          path = "lib/providers/app_provider.dart"
+          value = read(path)
+          method_start = value.find("Future<void> _loadUserFromSupabase")
+          method_end = value.find("void _loadDemoData()", method_start)
+          if method_start < 0 or method_end < 0:
+              raise SystemExit(f"Could not locate Supabase profile loader: {method_start}, {method_end}")
+          start = value.rfind(chr(10), 0, method_start) + 1
+          end = value.rfind(chr(10), 0, method_end) + 1
+          replacement = """  Future<void> _loadUserFromSupabase(String userId) async {
+              final db = SupabaseService.client!;
+              final profile = await db.from('profiles').select().eq('id', userId).single();
+              _user = UserModel.fromJson(profile);
+
+              try {
+                await db.from('profiles').update({
+                  'last_active_at': DateTime.now().toIso8601String(),
+                }).eq('id', userId);
+              } catch (error) {
+                debugPrint('Presence update skipped: $error');
+              }
+
+              final habitRows = await db
+                  .from('habits')
+                  .select()
+                  .eq('user_id', userId)
+                  .eq('is_active', true);
+              final today = DateTime.now();
+              _habits = habitRows.map((raw) {
+                final row = Map<String, dynamic>.from(raw as Map);
+                final dates = ((row['completed_dates'] as List<dynamic>?) ?? const [])
+                    .map((item) => DateTime.tryParse(item.toString()) ?? DateTime.now())
+                    .toList();
+                final completedToday = dates.any((date) =>
+                    date.year == today.year && date.month == today.month && date.day == today.day);
+                return HabitModel(
+                  id: row['id'] as String,
+                  userId: userId,
+                  title: row['title'] as String? ?? 'Привычка',
+                  icon: row['icon'] as String?,
+                  isCompletedToday: completedToday,
+                  streak: (row['current_streak'] as num?)?.toInt() ?? 0,
+                  createdAt: DateTime.tryParse(row['created_at']?.toString() ?? '') ?? DateTime.now(),
+                  completedDates: dates,
+                );
+              }).toList();
+            }
+          """
+          value = value[:start] + replacement + value[end:]
+          for field in ["_friends", "_leaderboard", "_challenges", "_achievements"]:
+              list_start = value.find("    " + field + " = [")
+              list_end = value.find(chr(10) + "    ];", list_start)
+              if list_start >= 0 and list_end >= 0:
+                  value = value[:list_start] + "    " + field + " = [];" + value[list_end + len(chr(10) + "    ];"):]
+          value = value.replace("""        rank: _rankName(level),
+                  );
+                }
+                notifyListeners();
+                await _saveLocalProgress();
+                await _syncHabitCompletion(updated);""",
+                """        rank: _rankName(level),
+                    streakDays: _habits.fold<int>(0, (best, item) => item.streak > best ? item.streak : best),
+                  );
+                }
+                notifyListeners();
+                await _saveLocalProgress();
+                await _syncHabitCompletion(updated);""", 1)
+          write(path, value)
+
+          # Replace the AI client with a robust OpenAI-compatible Worker client.
+          write("lib/services/ai_planner_service.dart", """import 'dart:async';
+          import 'dart:convert';
+
+          import 'package:http/http.dart' as http;
+
+          import '../life/life_models.dart';
+
+          class AiPlannerService {
+            static const String _endpoint = String.fromEnvironment(
+              'LEVELUP_WORKER_URL',
+              defaultValue: 'https://throbbing-grass-315c.claudebote8.workers.dev/v1/chat/completions',
+            );
+            static const String _model = String.fromEnvironment(
+              'LEVELUP_AI_MODEL',
+              defaultValue: 'openai/gpt-oss-120b',
+            );
+
+            Future<String> createDayPlan(DateTime day, List<LifeTask> tasks) async {
+              final taskLines = tasks.isEmpty
+                  ? 'На этот день задач пока нет.'
+                  : tasks.map((task) {
+                      final time = '${task.scheduledAt.hour.toString().padLeft(2, '0')}:${task.scheduledAt.minute.toString().padLeft(2, '0')}';
+                      return '- $time | ${task.title} | приоритет ${task.priority} | ${task.isDone ? 'выполнено' : 'не выполнено'}';
+                    }).join('\\n');
+
+              return _ask(
+                'Ты — практичный ИИ-планировщик LevelUp. Составь реалистичный план дня на русском. '
+                'Не добавляй вымышленные обязательства, оставляй перерывы, не перегружай расписание. '
+                'Если длительность задач неизвестна, предложи примерные блоки и пометь их как оценку. '
+                'Дата: ${day.toIso8601String().substring(0, 10)}. Задачи:\\n$taskLines',
+              );
+            }
+
+            Future<String> eveningReview({
+              required DateTime day,
+              required List<LifeTask> tasks,
+              required int completedHabits,
+              required int totalHabits,
+            }) async {
+              final completed = tasks.where((e) => e.isDone).length;
+              final pending = tasks.where((e) => !e.isDone).map((e) => e.title).join(', ');
+              return _ask(
+                'Подведи короткие и поддерживающие итоги дня пользователя LevelUp на русском. '
+                'Не выдумывай достижения и не осуждай. Дата: ${day.toIso8601String().substring(0, 10)}. '
+                'Задач выполнено: $completed из ${tasks.length}. Незавершённые: ${pending.isEmpty ? 'нет' : pending}. '
+                'Привычки: $completedHabits из $totalHabits. Дай 2-3 конкретных предложения на завтра.',
+              );
+            }
+
+            Future<String> _ask(String prompt) async {
+              try {
+                final response = await http.post(
+                  Uri.parse(_endpoint),
+                  headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
+                  body: jsonEncode({
+                    'model': _model,
+                    'messages': [
+                      {'role': 'system', 'content': 'Ты — спокойный и конкретный помощник по планированию. Отвечай кратко, структурированно и без выдуманных фактов.'},
+                      {'role': 'user', 'content': prompt},
+                    ],
+                    'temperature': 0.4,
+                    'max_tokens': 900,
+                  }),
+                ).timeout(const Duration(seconds: 45));
+
+                Map<String, dynamic> payload;
+                try {
+                  final decoded = jsonDecode(response.body);
+                  if (decoded is! Map<String, dynamic>) throw const FormatException();
+                  payload = decoded;
+                } catch (_) {
+                  throw Exception('ИИ вернул некорректный ответ. Попробуй позже.');
+                }
+
+                if (response.statusCode < 200 || response.statusCode >= 300) {
+                  final error = payload['error'];
+                  final message = error is Map ? error['message']?.toString() : error?.toString();
+                  throw Exception(message?.isNotEmpty == true
+                      ? 'Ошибка ИИ: $message'
+                      : 'ИИ временно недоступен (${response.statusCode}). Попробуй позже.');
+                }
+
+                final choices = payload['choices'];
+                if (choices is! List || choices.isEmpty || choices.first is! Map) {
+                  throw Exception('ИИ вернул пустой ответ.');
+                }
+                final message = (choices.first as Map)['message'];
+                if (message is Map) {
+                  final content = message['content'];
+                  if (content is String && content.trim().isNotEmpty) return content.trim();
+                  if (content is List) {
+                    final parts = content.whereType<Map>()
+                        .map((part) => part['text']?.toString() ?? '')
+                        .where((part) => part.trim().isNotEmpty);
+                    final joined = parts.join('\\n').trim();
+                    if (joined.isNotEmpty) return joined;
+                  }
+                }
+                throw Exception('Не удалось прочитать ответ ИИ.');
+              } on TimeoutException {
+                throw Exception('ИИ не ответил за 45 секунд. Проверь интернет и попробуй снова.');
+              } catch (error) {
+                if (error is Exception) rethrow;
+                throw Exception('Не удалось связаться с ИИ. Проверь подключение к интернету.');
+              }
+            }
+          }
+          """)
+
+          replace("lib/screens/settings_screen.dart",
+                  "LevelUp — приложение для планирования, тренировок, привычек и личного прогресса.",
+                  "LevelUp — приложение для планирования, привычек и личных целей.")
+          replace("lib/screens/splash_screen.dart",
+                  "Тренируйся. Привыкай.\\nСтановись сильнее.",
+                  "Планируй. Привыкай.\\nДостигай большего.")
+          replace("pubspec.yaml",
+                  "description: LevelUp — gamified workout & habits tracker",
+                  "description: LevelUp — planner, habits and personal goals")
+
+          write("README.md", """# LevelUp
+
+          **Планировщик жизни, привычек и личных целей с ИИ-помощником.**
+
+          LevelUp помогает организовать повседневные дела, формировать полезные привычки и двигаться к личным целям.
+
+          ## Возможности
+
+          - Планировщик задач по дням и времени.
+          - Приоритеты, заметки и локальные напоминания.
+          - Привычки, ежедневные отметки и серии выполнения.
+          - Личные цели с отслеживанием прогресса.
+          - XP, уровни и ранги за регулярность.
+          - Итоги дня и помощь в планировании через LevelUp AI.
+          - Локальное сохранение данных и опциональная авторизация через Supabase.
+
+          ## Запуск
+
+          ```bash
+          flutter pub get
+          flutter run
+          ```
+
+          ## Cloudflare Worker
+
+          ИИ использует OpenAI-совместимый endpoint:
+
+          `https://throbbing-grass-315c.claudebote8.workers.dev/v1/chat/completions`
+
+          Ключи Groq/OpenRouter хранятся только в Secrets Cloudflare Worker, не в приложении.
+          Endpoint и модель можно переопределить через `LEVELUP_WORKER_URL` и `LEVELUP_AI_MODEL`.
+
+          ## Supabase
+
+          Для авторизации задайте Secrets `SUPABASE_URL` и `SUPABASE_PUBLISHABLE_KEY` (или `SUPABASE_ANON_KEY`).
+          Без Supabase доступен локальный демо-режим.
+          """)
+
+          Path(".levelup-imported").write_text("Imported and repaired from v2-life-platform.\\n", encoding="utf-8")
+          PY
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if ! git diff --cached --quiet; then
+            git commit -m "Import and repair LevelUp life platform"
+            git push origin HEAD:main
+          fi
+
+      - name: Get dependencies
+        run: flutter pub get
+
+      - name: Analyze
+        run: flutter analyze --no-fatal-infos
+
+      - name: Tests
+        run: flutter test
+
+      - name: Build release APK
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          KEY="${SUPABASE_PUBLISHABLE_KEY:-$SUPABASE_ANON_KEY}"
+          if [ -n "$SUPABASE_URL" ] && [ -n "$KEY" ]; then
+            flutter build apk --release --dart-define=SUPABASE_URL="$SUPABASE_URL" --dart-define=SUPABASE_PUBLISHABLE_KEY="$KEY"
+          else
+            flutter build apk --release
+          fi
+
+      - name: Build web release
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          SUPABASE_ANON_KEY: ${{ secrets.SUPABASE_ANON_KEY }}
+        run: |
+          KEY="${SUPABASE_PUBLISHABLE_KEY:-$SUPABASE_ANON_KEY}"
+          if [ -n "$SUPABASE_URL" ] && [ -n "$KEY" ]; then
+            flutter build web --release --dart-define=SUPABASE_URL="$SUPABASE_URL" --dart-define=SUPABASE_PUBLISHABLE_KEY="$KEY"
+          else
+            flutter build web --release
+          fi
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: levelupnew-apk
+          path: build/app/outputs/flutter-apk/app-release.apk
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Web build
+        uses: actions/upload-artifact@v4
+        with:
+          name: levelupnew-web
+          path: build/web
+          if-no-files-found: error
+          retention-days: 14
