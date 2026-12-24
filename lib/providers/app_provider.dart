@@ -161,14 +161,6 @@ class AppProvider extends ChangeNotifier {
       if (SupabaseService.isReady &&
           client?.auth.currentUser?.id == previous.id) {
         await client!.from('profiles').update({'username': name}).eq('id', previous.id);
-        try {
-          await client.auth.updateUser(UserAttributes(data: {
-            'display_name': name,
-            'username': name,
-          }));
-        } catch (error) {
-          debugPrint('Auth metadata update skipped: $error');
-        }
       }
       await _saveLocalProgress();
     } catch (error) {
