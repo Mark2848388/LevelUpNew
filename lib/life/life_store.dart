@@ -10,25 +10,21 @@ import '../services/notification_service.dart';
 class LifeStore extends ChangeNotifier {
   static const _tasksKey = 'levelup.life.tasks.v1';
   static const _goalsKey = 'levelup.life.goals.v1';
-  static const _moneyKey = 'levelup.life.money.v1';
 
   final _uuid = const Uuid();
   SharedPreferences? _prefs;
   List<LifeTask> _tasks = [];
   List<LifeGoal> _goals = [];
-  List<MoneyEntry> _money = [];
   bool isReady = false;
 
   List<LifeTask> get tasks => List.unmodifiable(_tasks);
   List<LifeGoal> get goals => List.unmodifiable(_goals);
-  List<MoneyEntry> get moneyEntries => List.unmodifiable(_money);
 
   Future<void> init() async {
     if (isReady) return;
     _prefs = await SharedPreferences.getInstance();
     _tasks = _decodeList(_prefs!.getString(_tasksKey), LifeTask.fromJson);
     _goals = _decodeList(_prefs!.getString(_goalsKey), LifeGoal.fromJson);
-    _money = _decodeList(_prefs!.getString(_moneyKey), MoneyEntry.fromJson);
     isReady = true;
     notifyListeners();
   }
