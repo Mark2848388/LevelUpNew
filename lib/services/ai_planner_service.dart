@@ -97,7 +97,9 @@ class AiPlannerService {
         }
       }
       throw Exception('Не удалось прочитать ответ ИИ.');
-    } on http.ClientException {\n      throw Exception('Не удаётся найти сервер Cloudflare Worker. Проверь адрес Worker и его домен workers.dev.');\n    } on TimeoutException {
+    } on http.ClientException {
+      throw Exception('Не удаётся подключиться к Cloudflare Worker. Проверь интернет и домен workers.dev.');
+    } on TimeoutException {
       throw Exception('ИИ не ответил за 45 секунд. Проверь интернет и попробуй снова.');
     } catch (error) {
       if (error is Exception) rethrow;
