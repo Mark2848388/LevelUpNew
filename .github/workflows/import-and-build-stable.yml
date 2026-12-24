@@ -477,6 +477,9 @@ jobs:
             git push origin HEAD:main
           fi
 
+      - name: Remove temporary source checkout
+        run: rm -rf _source
+
       - name: Get dependencies
         run: flutter pub get
 
