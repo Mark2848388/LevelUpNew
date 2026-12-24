@@ -112,19 +112,23 @@ class AppProvider extends ChangeNotifier {
         final res = await SupabaseService.client!.auth.signUp(
           email: email,
           password: password,
-          data: {'display_name': username},
+          data: {'display_name': username, 'username': username},
         );
         if (res.user != null) {
-          // Create profile
+          if (res.session == null) {
+            throw StateError('Аккаунт создан. Подтверди email, затем войди в LevelUp.');
+          }
           await SupabaseService.client!.from('profiles').upsert({
             'id': res.user!.id,
-            'display_name': username,
+            'username': username,
+            'email': email,
             'level': 1,
             'xp': 0,
+            'xp_to_next': 140,
             'rank': 'bronze',
-            'current_streak': 0,
-            'best_streak': 0,
+            'streak_days': 0,
             'total_xp': 0,
+            'is_online': true,
           });
           await _loadUserFromSupabase(res.user!.id);
           await _restoreLocalProgress();
@@ -156,42 +160,74 @@ class AppProvider extends ChangeNotifier {
 
   Future<void> _loadUserFromSupabase(String userId) async {
     final db = SupabaseService.client!;
-    final profile = await db.from('profiles').select().eq('id', userId).single();
-    _user = UserModel.fromJson(profile);
+    var profile = await db.from('profiles').select().eq('id', userId).maybeSingle();
+
+    // Older accounts may have been created before the profile row was inserted.
+    if (profile == null) {
+      final authUser = db.auth.currentUser;
+      final metadata = authUser?.userMetadata ?? const <String, dynamic>{};
+      final username = (metadata['display_name'] ??
+              metadata['username'] ??
+              authUser?.email?.split('@').first ??
+              'Player')
+          .toString();
+      await db.from('profiles').insert({
+        'id': userId,
+        'username': username,
+        'email': authUser?.email,
+        'level': 1,
+        'xp': 0,
+        'xp_to_next': 140,
+        'rank': 'bronze',
+        'streak_days': 0,
+        'total_xp': 0,
+        'is_online': true,
+      });
+      profile = await db.from('profiles').select().eq('id', userId).single();
+    }
+    _user = UserModel.fromJson(Map<String, dynamic>.from(profile));
 
     try {
       await db.from('profiles').update({
-        'last_active_at': DateTime.now().toIso8601String(),
+        'last_active': DateTime.now().toIso8601String(),
+        'is_online': true,
       }).eq('id', userId);
     } catch (error) {
       debugPrint('Presence update skipped: $error');
     }
 
-    final habitRows = await db
-        .from('habits')
-        .select()
-        .eq('user_id', userId)
-        .eq('is_active', true);
+    // Use only columns present in the supplied supabase/schema.sql.
+    final habitRows = await db.from('habits').select().eq('user_id', userId);
     final today = DateTime.now();
     _habits = habitRows.map((raw) {
       final row = Map<String, dynamic>.from(raw as Map);
       final dates = ((row['completed_dates'] as List<dynamic>?) ?? const [])
           .map((item) => DateTime.tryParse(item.toString()) ?? DateTime.now())
           .toList();
-      final completedToday = dates.any((date) =>
-          date.year == today.year && date.month == today.month && date.day == today.day);
+      final completedToday = row['is_completed_today'] == true ||
+          dates.any((date) =>
+              date.year == today.year && date.month == today.month && date.day == today.day);
       return HabitModel(
         id: row['id'] as String,
         userId: userId,
         title: row['title'] as String? ?? 'Привычка',
         icon: row['icon'] as String?,
         isCompletedToday: completedToday,
-        streak: (row['current_streak'] as num?)?.toInt() ?? 0,
+        streak: (row['streak'] as num?)?.toInt() ?? 0,
         createdAt: DateTime.tryParse(row['created_at']?.toString() ?? '') ?? DateTime.now(),
         completedDates: dates,
       );
     }).toList();
+
+    final habitStreak = _habits.fold<int>(
+      0,
+      (best, item) => item.streak > best ? item.streak : best,
+    );
+    _user = _user!.copyWith(
+      streakDays: habitStreak > _user!.streakDays ? habitStreak : _user!.streakDays,
+    );
   }
+
   void _loadDemoData() {
     _user = const UserModel(
       id: 'demo-user',
@@ -425,9 +461,6 @@ class AppProvider extends ChangeNotifier {
           'user_id': habit.userId,
           'title': habit.title,
           'icon': habit.icon ?? 'check_circle',
-          'xp_reward': 15,
-          'frequency': 'daily',
-          'week_days': [1, 2, 3, 4, 5, 6, 7],
         });
       } catch (error) {
         debugPrint('Habit cloud sync unavailable: $error');
@@ -437,29 +470,31 @@ class AppProvider extends ChangeNotifier {
 
   Future<void> _syncHabitCompletion(HabitModel habit) async {
     final client = SupabaseService.client;
-    if (!SupabaseService.isReady || client?.auth.currentUser?.id != habit.userId) return;
+    final user = _user;
+    if (!SupabaseService.isReady ||
+        client?.auth.currentUser?.id != habit.userId ||
+        user == null) {
+      return;
+    }
     try {
-      final completion = await client!.from('habit_completions').insert({
-        'habit_id': habit.id,
-        'user_id': habit.userId,
-        'completed_at': DateTime.now().toIso8601String(),
-        'xp_earned': 15,
-      }).select('id').single();
-      await client.from('habits').update({
-        'current_streak': habit.streak,
-        'best_streak': habit.streak,
-        'completed_dates': habit.completedDates.map((date) => date.toIso8601String()).toList(),
+      await client!.from('habits').update({
+        'is_completed_today': true,
+        'streak': habit.streak,
+        'completed_dates': habit.completedDates
+            .map((date) => date.toIso8601String())
+            .toList(),
       }).eq('id', habit.id).eq('user_id', habit.userId);
-      await client.rpc('award_xp', params: {
-        'p_user_id': habit.userId,
-        'p_amount': 15,
-        'p_reason': 'habit',
-        'p_reference_id': completion['id'],
-      });
-      final profile = await client.from('profiles').select().eq('id', habit.userId).single();
-      _user = UserModel.fromJson(profile).copyWith(totalWorkouts: _workouts.length);
-      await _saveLocalProgress();
-      notifyListeners();
+
+      // Persist XP directly to the existing profiles columns; no RPC or
+      // habit_completions table is required.
+      await client.from('profiles').update({
+        'level': user.level,
+        'xp': user.xp,
+        'xp_to_next': user.xpToNext,
+        'rank': user.rank,
+        'streak_days': user.streakDays,
+        'total_xp': user.totalXp,
+      }).eq('id', habit.userId);
     } catch (error) {
       debugPrint('Habit completion cloud sync unavailable: $error');
     }
