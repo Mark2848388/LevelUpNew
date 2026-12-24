@@ -73,10 +73,13 @@ jobs:
               "    _money = _decodeList(_prefs!.getString(_moneyKey), MoneyEntry.fromJson);\\n",
           ]:
               value = value.replace(old, "")
-          value = re.sub(r"  Future<void> _saveMoney\\(\\) async \\{[\\s\\S]*?\\n  \\}\\n\\n", "", value)
+          money_save_start = value.find("  Future<void> _saveMoney() async {")
+          money_save_end = value.find(chr(10) + "  List<LifeTask> tasksFor", money_save_start)
+          if money_save_start >= 0 and money_save_end >= 0:
+              value = value[:money_save_start] + value[money_save_end:]
           money_start = value.find("  Future<void> addMoneyEntry(")
           if money_start >= 0:
-              value = value[:money_start] + "}\\n"
+              value = value[:money_start] + "}" + chr(10)
           value = value.replace("""    _tasks.add(task);
               if (reminderAt != null) {
                 await NotificationService.schedule(
@@ -163,12 +166,8 @@ jobs:
 
           # Do not show the shell until both app state and local life data are ready.
           replace("lib/main.dart",
-                  """    return Consumer<AppProvider>(
-                    builder: (context, provider, _) {
-                      if (provider.isLoading) {""",
-                  """    return Consumer2<AppProvider, LifeStore>(
-                    builder: (context, provider, life, _) {
-                      if (provider.isLoading || !life.isReady) {""")
+                  "if (provider.isLoading) {",
+                  "if (provider.isLoading || !context.watch<LifeStore>().isReady) {")
 
           # Supabase login only loads profile + habits, not legacy workout tables.
           path = "lib/providers/app_provider.dart"
@@ -218,8 +217,10 @@ jobs:
           """
           value = value[:start] + replacement + value[end:]
           for field in ["_friends", "_leaderboard", "_challenges", "_achievements"]:
-              value = re.sub(r"    " + field + r" = \\[[\\s\\S]*?\\n    \\];",
-                             "    " + field + " = [];", value, count=1)
+              list_start = value.find("    " + field + " = [")
+              list_end = value.find(chr(10) + "    ];", list_start)
+              if list_start >= 0 and list_end >= 0:
+                  value = value[:list_start] + "    " + field + " = [];" + value[list_end + len(chr(10) + "    ];"):]
           value = value.replace("""        rank: _rankName(level),
                   );
                 }
@@ -351,7 +352,7 @@ jobs:
           replace("lib/screens/splash_screen.dart",
                   "Тренируйся. Привыкай.\\nСтановись сильнее.",
                   "Планируй. Привыкай.\\nДостигай большего.")
-          replace("lib/pubspec.yaml",
+          replace("pubspec.yaml",
                   "description: LevelUp — gamified workout & habits tracker",
                   "description: LevelUp — planner, habits and personal goals")
 
