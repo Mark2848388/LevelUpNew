@@ -51,7 +51,7 @@ class AiPlannerService {
     try {
       final response = await http.post(
         Uri.parse(_endpoint),
-        headers: const {'Content-Type': 'application/json', 'Accept': 'application/json'},
+        headers: const {'Content-Type': 'application/json', 'Accept': 'application/json', 'User-Agent': 'LevelUp/1.0 (Android)'},
         body: jsonEncode({
           'model': _model,
           'messages': [
