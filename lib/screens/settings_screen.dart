@@ -5,6 +5,7 @@ import '../theme/app_theme.dart';
 import '../providers/app_provider.dart';
 import 'achievements_screen.dart';
 import 'notes_screen.dart';
+import 'statistics_screen.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -29,6 +30,11 @@ class SettingsScreen extends StatelessWidget {
               ),
               const SizedBox(height: 12),
               Text(user.username, style: const TextStyle(fontSize: 20, fontWeight: FontWeight.w800)),
+              TextButton.icon(
+                onPressed: () => _editName(context, user.username),
+                icon: const Icon(Icons.edit_outlined, size: 16),
+                label: const Text('Изменить имя'),
+              ),
               Text('Уровень ' + user.level.toString() + ' · ' + user.rank, style: const TextStyle(color: AppColors.textSecondary)),
               const SizedBox(height: 12),
               Container(
@@ -62,6 +68,9 @@ class SettingsScreen extends StatelessWidget {
           ]),
           const SizedBox(height: 24),
           _section('Прогресс'),
+          _tile(Icons.insights_outlined, 'Статистика', onTap: () {
+            Navigator.push(context, MaterialPageRoute(builder: (_) => const StatisticsScreen()));
+          }),
           _tile(Icons.emoji_events_outlined, 'Достижения', onTap: () {
             Navigator.push(context, MaterialPageRoute(builder: (_) => const AchievementsScreen()));
           }),
@@ -112,6 +121,57 @@ class SettingsScreen extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  Future<void> _editName(BuildContext context, String currentName) async {
+    final controller = TextEditingController(text: currentName);
+    final formKey = GlobalKey<FormState>();
+    final saved = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        backgroundColor: AppColors.surface,
+        title: const Text('Изменить имя'),
+        content: Form(
+          key: formKey,
+          child: TextFormField(
+            controller: controller,
+            autofocus: true,
+            maxLength: 24,
+            decoration: const InputDecoration(labelText: 'Имя профиля'),
+            validator: (value) {
+              final name = value?.trim() ?? '';
+              if (name.isEmpty) return 'Введи имя';
+              if (name.length > 24) return 'Максимум 24 символа';
+              return null;
+            },
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(dialogContext, false), child: const Text('Отмена')),
+          FilledButton(
+            onPressed: () {
+              if (formKey.currentState?.validate() ?? false) {
+                Navigator.pop(dialogContext, true);
+              }
+            },
+            child: const Text('Сохранить'),
+          ),
+        ],
+      ),
+    );
+    if (saved == true && context.mounted) {
+      try {
+        await context.read<AppProvider>().updateUsername(controller.text);
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Имя профиля обновлено')));
+        }
+      } catch (error) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(error.toString().replaceFirst('Exception: ', ''))));
+        }
+      }
+    }
+    controller.dispose();
   }
 
   Widget _stat(String label, String value, IconData icon) => Container(
