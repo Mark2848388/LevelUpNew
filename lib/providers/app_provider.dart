@@ -434,6 +434,7 @@ class AppProvider extends ChangeNotifier {
         level: level,
         totalXp: _user!.totalXp + 15,
         rank: _rankName(level),
+        streakDays: _habits.fold<int>(0, (best, item) => item.streak > best ? item.streak : best),
       );
     }
     notifyListeners();
