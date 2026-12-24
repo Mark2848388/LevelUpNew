@@ -241,10 +241,12 @@ jobs:
           # Supabase login only loads profile + habits, not legacy workout tables.
           path = "lib/providers/app_provider.dart"
           value = read(path)
-          start = value.find("  Future<void> _loadUserFromSupabase(String userId) async {")
-          end = value.find("  void _loadDemoData()", start)
-          if start < 0 or end < 0:
-              raise SystemExit("Could not locate Supabase profile loader")
+          method_start = value.find("Future<void> _loadUserFromSupabase")
+          method_end = value.find("void _loadDemoData()", method_start)
+          if method_start < 0 or method_end < 0:
+              raise SystemExit(f"Could not locate Supabase profile loader: {method_start}, {method_end}")
+          start = value.rfind(chr(10), 0, method_start) + 1
+          end = value.rfind(chr(10), 0, method_end) + 1
           replacement = """  Future<void> _loadUserFromSupabase(String userId) async {
               final db = SupabaseService.client!;
               final profile = await db.from('profiles').select().eq('id', userId).single();
